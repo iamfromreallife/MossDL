@@ -2,6 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import os
+import threading
+from pathlib import Path
 from typing import Any, Protocol
 from urllib.parse import quote, unquote, urlsplit
 from uuid import uuid4
@@ -54,6 +57,47 @@ class InMemorySecretBackend:
         self.values.pop(name, None)
 
 
+class PortableSecretBackend:
+    """Folder-local credentials; no OS keyring. Treat the folder as sensitive."""
+    _lock = threading.RLock()
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+
+    def _read(self) -> dict[str, str]:
+        if not self.path.exists():
+            return {}
+        values = json.loads(self.path.read_text(encoding="utf-8"))
+        if not isinstance(values, dict):
+            raise ValueError("invalid portable credential store")
+        return values
+
+    def _write(self, values: dict[str, str]) -> None:
+        tmp = self.path.with_suffix(".json.tmp")
+        with tmp.open("w", encoding="utf-8") as handle:
+            json.dump(values, handle, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, self.path)
+
+    def set(self, name: str, value: str) -> None:
+        with self._lock:
+            values = self._read()
+            values[name] = value
+            self._write(values)
+
+    def get(self, name: str) -> str | None:
+        with self._lock:
+            return self._read().get(name)
+
+    def delete(self, name: str) -> None:
+        with self._lock:
+            values = self._read()
+            if name in values:
+                del values[name]
+                self._write(values)
+
+
 class SecretStore:
     """OS keychain wrapper; values never belong in the SQLite task record."""
 
@@ -95,6 +139,10 @@ class SecretManager:
     @property
     def backend(self) -> SecretBackend:
         if self._backend is None:
+            root = os.environ.get("MOSSDL_PORTABLE_ROOT")
+            if root:
+                self._backend = PortableSecretBackend(Path(root) / "secrets.json")
+                return self._backend
             try:
                 self._backend = SecretStore(self.service)
             except Exception:

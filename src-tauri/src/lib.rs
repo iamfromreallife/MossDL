@@ -40,7 +40,13 @@ static INSTANCE_MUTEX: OnceLock<usize> = OnceLock::new();
 
 #[cfg(windows)]
 fn ensure_single_instance() -> bool {
-    let name: Vec<u16> = "Local\\TransferManager.MainWindow\0".encode_utf16().collect();
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let name = if let Some(root) = portable_root() {
+        root.to_string_lossy().to_lowercase().hash(&mut hash);
+        format!("Local\\MossDL.Portable.{:016x}\0", hash.finish())
+    } else { "Local\\TransferManager.MainWindow\0".to_string() };
+    let name: Vec<u16> = name.encode_utf16().collect();
     let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
     if handle.is_null() {
         return true;
@@ -182,7 +188,7 @@ fn resolve_plugin_dir(
 }
 
 fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
-    let data_dir = {
+    let data_dir = if let Some(root) = portable_root() { root } else {
         #[cfg(debug_assertions)]
         {
             match std::env::var_os("MOSSDL_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -262,6 +268,7 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
             command
         }
         None => {
+            if portable_root().is_some() { return Err("Bundled portable transfer-engine.exe is missing".into()); }
             let python = if cfg!(target_os = "windows") {
                 "python"
             } else {
@@ -301,6 +308,10 @@ fn start_engine(app: &tauri::AppHandle) -> Result<EngineProcess, String> {
             command
         }
     };
+    if let Some(root) = portable_root() {
+        command.current_dir(&root);
+        command.env("TRANSFER_DATA_DIR", &root);
+    }
     let mut child = apply_no_window(&mut command)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -616,6 +627,7 @@ fn resolve_workspace_root(app: &tauri::AppHandle) -> PathBuf {
 }
 
 fn active_data_dir(app: &tauri::AppHandle) -> Result<(PathBuf, bool), String> {
+    if let Some(root) = portable_root() { return Ok((root, true)); }
     #[cfg(debug_assertions)]
     {
         if let Some(override_dir) = std::env::var_os("MOSSDL_DEV_DATA_DIR").filter(|v| !v.is_empty()) {
@@ -666,9 +678,7 @@ fn browser_install(
     extra_extension_ids: Option<Vec<String>>,
 ) -> Result<Value, String> {
     let (data_dir, sandboxed) = active_data_dir(&app)?;
-    let root = registration_root
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_registration_root(&data_dir));
+    let root = if portable_root().is_some() { default_registration_root(&data_dir) } else { registration_root.map(PathBuf::from).unwrap_or_else(|| default_registration_root(&data_dir)) };
     let host = browser_host_path(&app)?;
     let extras = extra_extension_ids.unwrap_or_default();
     native_host::install(&root, &host, &extras, !sandboxed)
@@ -680,9 +690,7 @@ fn browser_status(
     registration_root: Option<String>,
 ) -> Result<Value, String> {
     let (data_dir, _) = active_data_dir(&app)?;
-    let root = registration_root
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_registration_root(&data_dir));
+    let root = if portable_root().is_some() { default_registration_root(&data_dir) } else { registration_root.map(PathBuf::from).unwrap_or_else(|| default_registration_root(&data_dir)) };
     let expected_host = browser_host_path(&app).ok();
     Ok(native_host::status(&root, expected_host.as_deref(), Some(&data_dir)))
 }
@@ -694,9 +702,7 @@ fn browser_uninstall(
     unregister_system: Option<bool>,
 ) -> Result<Value, String> {
     let (data_dir, sandboxed) = active_data_dir(&app)?;
-    let root = registration_root
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_registration_root(&data_dir));
+    let root = if portable_root().is_some() { default_registration_root(&data_dir) } else { registration_root.map(PathBuf::from).unwrap_or_else(|| default_registration_root(&data_dir)) };
     let should_unregister = unregister_system.unwrap_or(true) && !sandboxed;
     native_host::uninstall(&root, should_unregister)
 }
@@ -847,6 +853,9 @@ fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
         .map(|dir| dir.join(sidecar_name).exists() || dir.join("resources").join("transfer-engine").join(sidecar_name).exists())
         .unwrap_or(false);
 
+    if portable_root().is_some() {
+        return Ok(json!({"installed": false, "version": null, "sidecar_available": sidecar_exists, "can_run": sidecar_exists}));
+    }
     let python_cmd = if cfg!(target_os = "windows") { "python" } else { "python3" };
     let mut py_check = Command::new(python_cmd);
     py_check.arg("--version");
@@ -882,6 +891,7 @@ fn check_python_environment(app: tauri::AppHandle) -> Result<Value, String> {
 
 #[tauri::command]
 fn install_python_winget() -> Result<String, String> {
+    if portable_root().is_some() { return Err("Portable build requires its bundled engine; no installer will be launched".into()); }
     #[cfg(target_os = "windows")]
     {
         let mut cmd = Command::new("powershell");
@@ -1013,7 +1023,39 @@ fn solve_multipart_captcha(
     )
 }
 
+fn portable_root() -> Option<PathBuf> {
+    std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf))
+        .filter(|p| p.join("portable.flag").is_file())
+}
+
+fn prepare_portable() -> std::io::Result<()> {
+    let Some(root) = portable_root() else { return Ok(()); };
+    for name in ["runtime", "runtime/webview", "runtime/temp", "runtime/local", "runtime/roaming", "runtime/home", "runtime/cache", "runtime/browsers"] {
+        std::fs::create_dir_all(root.join(name))?;
+    }
+    std::env::set_current_dir(&root)?;
+    std::env::set_var("MOSSDL_PORTABLE_ROOT", &root);
+    std::env::set_var("MOSSDL_PORTABLE_EXE", root.join("MossDL.exe"));
+    std::env::set_var("TRANSFER_DATA_DIR", &root);
+    for (key, name) in [
+        ("WEBVIEW2_USER_DATA_FOLDER", "runtime/webview"),
+        ("TEMP", "runtime/temp"), ("TMP", "runtime/temp"), ("TMPDIR", "runtime/temp"),
+        ("APPDATA", "runtime/roaming"), ("LOCALAPPDATA", "runtime/local"),
+        ("HOME", "runtime/home"), ("USERPROFILE", "runtime/home"),
+        ("XDG_CACHE_HOME", "runtime/cache"), ("XDG_CONFIG_HOME", "runtime/roaming"),
+        ("XDG_DATA_HOME", "runtime/local"), ("PLAYWRIGHT_BROWSERS_PATH", "runtime/browsers"),
+    ] { std::env::set_var(key, root.join(name)); }
+    std::env::set_var("PYTHONDONTWRITEBYTECODE", "1");
+    std::env::remove_var("PLAYWRIGHT_NODEJS_PATH");
+    std::env::remove_var("MOSSDL_FRESH_SANDBOX_DIR");
+    if root.join("WebView2/msedgewebview2.exe").is_file() {
+        std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", root.join("WebView2"));
+    }
+    Ok(())
+}
+
 pub fn run() {
+    prepare_portable().expect("MossDL portable folder must be writable");
     if !ensure_single_instance() {
         return;
     }
@@ -1049,6 +1091,7 @@ pub fn run() {
             // Chromium, Vivaldi, Opera, and Firefox idempotently on launch.
             let handle = app.handle().clone();
             std::thread::spawn(move || {
+                if portable_root().is_some() { return; }
                 match (active_data_dir(&handle), browser_host_path(&handle)) {
                     (Ok((data_dir, sandboxed)), Ok(host)) => {
                         let root = default_registration_root(&data_dir);

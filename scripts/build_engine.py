@@ -135,7 +135,7 @@ def main() -> None:
                 elif victim.exists():
                     victim.unlink()
         bundled_node = built_engine_dir / "_internal" / driver_name / "driver" / f"node{_EXE}"
-        if bundled_node.exists():
+        if bundled_node.exists() and os.environ.get("MOSSDL_BUILD_PORTABLE") != "1":
             bundled_node.unlink()
 
     _clean_directory_keep_gitkeep(args.output)

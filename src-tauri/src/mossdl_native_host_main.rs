@@ -95,6 +95,11 @@ fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
 }
 
 fn resolve_data_dir(args: &[String]) -> PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        if let Some(root) = exe.ancestors().skip(1).take(4).find(|p| p.join("portable.flag").is_file()) {
+            return root.to_path_buf();
+        }
+    }
     for pair in args.windows(2) {
         if pair[0] == "--data-dir" && !pair[1].is_empty() {
             return PathBuf::from(&pair[1]);

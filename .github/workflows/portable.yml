@@ -1,0 +1,35 @@
+name: MossDL portable Windows
+on:
+  push:
+    branches: [portable-windows]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: release
+          save-if: false
+      - name: Build portable Windows folder
+        shell: pwsh
+        run: ./scripts/build_portable.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MossDL-Portable-x64
+          path: portable-output/
+          if-no-files-found: error

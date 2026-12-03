@@ -1,0 +1,7 @@
+# MossDL portable (Windows x64)
+Extract the ZIP to a writable folder and run MossDL.exe. Keep portable.flag beside it.
+Settings are in settings.json; downloads.sqlite3 is the task and history database. Runtime caches, solvers, temporary files and WebView2 data stay under runtime. The app uses the installed Windows WebView2 runtime unless a fixed runtime is packaged in WebView2/. An explicitly selected external download or export destination is outside this guarantee.
+Credentials are stored in secrets.json **without encryption**, not in Windows Credential Manager. Do not copy or share a populated folder without considering these secrets.
+Start with Windows is optional and uses a current-user logon scheduled task, without elevation. Disable it before moving or deleting the folder, then re-enable it from the new location. Windows stores the task separately. Browser native messaging registration and installer-based self-update are not supported in strict portable mode; browser extension host registration requires an external system change. Normal download features are unchanged in source, but this build requires testing.
+Windows itself may retain launch traces or other system metadata. This is not a sandbox.
+Build with scripts/build_portable.ps1 in PowerShell 7 with Rust MSVC, Python 3.12 and Node 22. MOSSDL_FIXED_WEBVIEW2_DIR optionally points to a fixed runtime supplied by Microsoft. 

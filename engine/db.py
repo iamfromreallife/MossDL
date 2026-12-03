@@ -868,6 +868,11 @@ class TaskStore:
             backup = sqlite3.connect(str(target))
             try:
                 self.db.backup(backup)
+                path = self._portable_settings_path()
+                if path is not None:
+                    backup.execute("DELETE FROM settings")
+                    backup.executemany("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?)",
+                                      [(k, json.dumps(v), time.time()) for k, v in self._read_portable_settings(path).items()])
                 backup.commit()
             finally:
                 backup.close()
@@ -1700,7 +1705,28 @@ class TaskStore:
             self.db.commit()
             return True
 
+    def _portable_settings_path(self) -> Path | None:
+        root = os.environ.get("MOSSDL_PORTABLE_ROOT")
+        if root and Path(self.path).resolve() == Path(root).resolve() / "downloads.sqlite3":
+            return Path(root) / "settings.json"
+        return None
+
+    def _read_portable_settings(self, path: Path) -> dict[str, Any]:
+        if not path.exists():
+            return {}
+        result = json.loads(path.read_text(encoding="utf-8-sig"))
+        if not isinstance(result, dict):
+            raise ValueError("portable settings.json must contain an object")
+        return result
+
     def get_setting(self, key: str, default: Any = None) -> Any:
+        path = self._portable_settings_path()
+        if path is not None:
+            with self._lock:
+                value = self._read_portable_settings(path).get(key, default)
+                if key in {"download_directory", "archive_directory"} and isinstance(value, str) and value:
+                    value = str((path.parent / value).resolve())
+                return value
         cache = getattr(self, "_settings_cache", None)
         if cache is None:
             cache = {}
@@ -1718,6 +1744,22 @@ class TaskStore:
 
     def set_setting(self, key: str, value: Any) -> None:
         with self._lock:
+            path = self._portable_settings_path()
+            if path is not None:
+                values = self._read_portable_settings(path)
+                if key in {"download_directory", "archive_directory"} and isinstance(value, str) and value:
+                    candidate = (path.parent / value).resolve()
+                    if candidate.is_relative_to(path.parent.resolve()):
+                        value = str(candidate.relative_to(path.parent.resolve()))
+                values[key] = value
+                temp = path.with_suffix(".json.tmp")
+                with temp.open("w", encoding="utf-8") as handle:
+                    json.dump(values, handle, ensure_ascii=False, indent=2)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(temp, path)
+                self._settings_version = getattr(self, "_settings_version", 0) + 1
+                return
             self.db.execute("INSERT INTO settings(key,value_json,updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json,updated_at=excluded.updated_at",
                             (key, json.dumps(value), time.time()))
             self.db.commit()

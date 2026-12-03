@@ -440,6 +440,7 @@ pub fn install(
     extra_extension_ids: &[String],
     register_system: bool,
 ) -> Result<Value, String> {
+    let register_system = register_system && !portable_package();
     let host = normalize_host_path(host_path)?;
     let root = if registration_root.is_absolute() {
         registration_root.to_path_buf()
@@ -682,6 +683,7 @@ pub fn status(
 }
 
 pub fn uninstall(registration_root: &Path, unregister_system: bool) -> Result<Value, String> {
+    let unregister_system = unregister_system && !portable_package();
     let mut removed: Vec<String> = Vec::new();
     let state_path = registration_root.join("registration.json");
     if let Ok(raw) = fs::read_to_string(&state_path) {
@@ -773,4 +775,8 @@ mod tests {
         assert!(!reg_root.join("registration.json").exists());
         let _ = fs::remove_dir_all(&root);
     }
+}
+
+fn portable_package() -> bool {
+    env::current_exe().ok().is_some_and(|p| p.ancestors().skip(1).take(4).any(|dir| dir.join("portable.flag").is_file()))
 }

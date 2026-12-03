@@ -150,6 +150,8 @@ def exit_fresh_sandbox() -> dict[str, Any]:
 
 
 def default_solver_root() -> Path:
+    if root := os.environ.get("MOSSDL_PORTABLE_ROOT"):
+        return Path(root) / "runtime" / "solvers"
     if sys.platform == "win32":
         base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
         return Path(base) / "TransferManager" / "solvers"
@@ -244,7 +246,7 @@ def find_compatible_node(*, allow_system: bool = True) -> tuple[Optional[Path], 
         if ver:
             return managed, ver, "managed"
 
-    if allow_system:
+    if allow_system and not os.environ.get("MOSSDL_PORTABLE_ROOT"):
         found = shutil.which(_node_bin_name()) or shutil.which("node")
         if found:
             p = Path(found)

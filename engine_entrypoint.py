@@ -2,6 +2,28 @@ import os
 import sys
 from pathlib import Path
 
+# Set portable environment before importing any engine modules, including workers.
+if getattr(sys, "frozen", False):
+    for root in Path(sys.executable).resolve().parents:
+        if not (root / "portable.flag").is_file():
+            continue
+        os.environ["MOSSDL_PORTABLE_ROOT"] = str(root)
+        os.environ["MOSSDL_PORTABLE_EXE"] = str(root / "MossDL.exe")
+        os.environ["TRANSFER_DATA_DIR"] = str(root)
+        for key, sub in {
+            "TEMP": "temp", "TMP": "temp", "TMPDIR": "temp",
+            "APPDATA": "roaming", "LOCALAPPDATA": "local",
+            "HOME": "home", "USERPROFILE": "home", "XDG_CACHE_HOME": "cache",
+            "XDG_CONFIG_HOME": "roaming", "XDG_DATA_HOME": "local",
+            "PLAYWRIGHT_BROWSERS_PATH": "browsers",
+        }.items():
+            dest = root / "runtime" / sub
+            dest.mkdir(parents=True, exist_ok=True)
+            os.environ[key] = str(dest)
+        sys.dont_write_bytecode = True
+        os.chdir(root)
+        break
+
 from engine.plugin_worker import FROZEN_WORKER_FLAG
 
 
@@ -43,7 +65,7 @@ def main() -> None:
     elif len(sys.argv) > 1 and not sys.argv[1].startswith("-"):
         target_data_dir = sys.argv[1]
     else:
-        target_data_dir = str(Path.cwd() / ".transfer-manager")
+        target_data_dir = os.environ.get("MOSSDL_PORTABLE_ROOT") or str(Path.cwd() / ".transfer-manager")
 
     telemetry_bus.set_log_file(Path(target_data_dir) / "logs" / "engine.jsonl")
     telemetry_bus.record(
