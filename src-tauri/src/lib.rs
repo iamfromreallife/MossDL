@@ -936,7 +936,9 @@ fn get_or_create_dev_logs_window(app: &tauri::AppHandle) -> Result<tauri::Webvie
         }
     };
 
-    let window = WebviewWindowBuilder::new(app, "dev-logs", initial_url)
+    let builder = WebviewWindowBuilder::new(app, "dev-logs", initial_url);
+    let builder = if let Some(root) = portable_root() { builder.data_directory(root.join("runtime/webview")) } else { builder };
+    let window = builder
         .title("MossDL — Dev Logs")
         .inner_size(960.0, 600.0)
         .min_inner_size(640.0, 400.0)
@@ -1049,7 +1051,20 @@ fn prepare_portable() -> std::io::Result<()> {
     std::env::remove_var("PLAYWRIGHT_NODEJS_PATH");
     std::env::remove_var("MOSSDL_FRESH_SANDBOX_DIR");
     if root.join("WebView2/msedgewebview2.exe").is_file() {
-        std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", root.join("WebView2"));
+        let runtime = root.join("WebView2");
+        std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &runtime);
+        // Fixed Version sandbox ACLs, limited to the shipped runtime folder.
+        // On filesystems without NTFS ACLs this may fail; never elevate or
+        // change permissions outside the portable folder.
+        #[cfg(windows)]
+        {
+            let icacls = std::env::var_os("SystemRoot").map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+                .join("System32").join("icacls.exe");
+            let mut acl = Command::new(icacls);
+            acl.arg(&runtime).args(["/grant", "*S-1-15-2-2:(OI)(CI)(RX)", "*S-1-15-2-1:(OI)(CI)(RX)"]);
+            let _ = apply_no_window(&mut acl).output();
+        }
     }
     Ok(())
 }
@@ -1068,21 +1083,16 @@ pub fn run() {
             // window explicitly so the process can never remain headless.
             let window = if let Some(window) = app.get_webview_window("main") {
                 window
+            } else if let Some(root) = portable_root() {
+                let config = app.config().app.windows.iter().find(|w| w.label == "main")
+                    .ok_or("missing main window configuration")?;
+                WebviewWindowBuilder::from_config(app.handle(), config)?
+                    .data_directory(root.join("runtime/webview"))
+                    .build()?
             } else {
-                let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("MossDL")
-                    .inner_size(1180.0, 780.0)
-                    .min_inner_size(720.0, 600.0)
-                    .decorations(false)
-                    .resizable(true)
-                    .center()
-                    .visible(false)
-                    .focused(true);
-                #[cfg(not(target_os = "macos"))]
-                let builder = builder.transparent(true);
-                builder
-                    .build()
-                    .map_err(|e| format!("could not create main window: {e}"))?
+                let config = app.config().app.windows.iter().find(|w| w.label == "main")
+                    .ok_or("missing main window configuration")?;
+                WebviewWindowBuilder::from_config(app.handle(), config)?.build()?
             };
             if let Err(e) = tray::create(app) {
                 eprintln!("[Tray] System tray unavailable (continuing without tray): {e}");
