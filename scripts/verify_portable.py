@@ -52,7 +52,19 @@ def main() -> None:
         rpc = LineRpc([str(moved / "resources/transfer-engine/transfer-engine.exe"), str(moved)], env, moved, "moved")
         try:
             result = rpc.call("get_download_directory", timeout=60)
-            assert Path(result["path"]) == moved / "downloads", result
+            # Windows may return an equivalent canonical path instead of the
+            # spelling supplied by tempfile (e.g. short 8.3 profile aliases).
+            expected = moved / "downloads"
+            actual = Path(result["path"])
+            assert result.get("valid") and actual.is_dir() and expected.is_dir(), result
+            assert actual.samefile(expected), (
+                f"Relocated download directory mismatch: actual={actual!s}, "
+                f"expected={expected!s}, canonical actual={actual.resolve()!s}, "
+                f"canonical expected={expected.resolve()!s}"
+            )
+            assert not portable.exists(), "Engine recreated the old portable folder"
+            assert json.loads((moved / "settings.json").read_text(encoding="utf-8-sig"))["download_directory"] == "downloads"
+            print(f"Relocated directory verified: {actual.resolve()}")
         finally:
             rpc.close()
     print("Portable frozen-engine, local transfer, JSON settings and relocated default download folder verified")
